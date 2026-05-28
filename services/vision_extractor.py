@@ -3,13 +3,44 @@
 Также определяет координаты фото блюд на странице — для последующей вырезки.
 """
 import os
+import time
+import random
 
-from openai import OpenAI
+from openai import OpenAI, RateLimitError, APIError
 
 from .json_utils import extract_json_from_text
 from .pdf_parser import image_to_base64
 
 client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
+
+
+def _chat_with_retry(max_retries=6, **kwargs):
+    """
+    Обёртка над client.chat.completions.create с обработкой rate limit (429).
+    Экспоненциальная задержка + джиттер. Низкий TPM-лимит аккаунта больше
+    не теряет страницы — код ждёт и повторяет.
+    """
+    delay = 3.0
+    for attempt in range(max_retries):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except RateLimitError as e:
+            if attempt == max_retries - 1:
+                raise
+            wait = delay + random.uniform(0, 2)
+            print(f'Rate limit, попытка {attempt+1}/{max_retries}, '
+                  f'жду {wait:.1f}с...')
+            time.sleep(wait)
+            delay = min(delay * 2, 60)  # экспонента, но не больше минуты
+        except APIError as e:
+            # Временные 5xx тоже повторяем
+            if attempt == max_retries - 1:
+                raise
+            wait = delay + random.uniform(0, 2)
+            print(f'API error {e}, повтор через {wait:.1f}с...')
+            time.sleep(wait)
+            delay = min(delay * 2, 60)
+    raise RuntimeError('Не удалось выполнить запрос после повторов')
 
 
 EXTRACTION_PROMPT = """Извлеки ВСЕ позиции меню с этой страницы.
@@ -47,7 +78,7 @@ EXTRACTION_PROMPT = """Извлеки ВСЕ позиции меню с этой
 def extract_menu_from_image(img, model='gpt-4o'):
     """Одна страница → список позиций."""
     b64 = image_to_base64(img)
-    response = client.chat.completions.create(
+    response = _chat_with_retry(
         model=model,
         messages=[{
             'role': 'user',
@@ -87,6 +118,9 @@ def extract_menu_from_images(images, progress_callback=None):
             all_items.extend(items)
         except Exception as e:
             print(f'Ошибка на странице {i+1}: {e}')
+        # Пауза между страницами — не упираться в TPM-лимит аккаунта.
+        # На низком тарифе (30k TPM) ~1.5с между запросами держит нас в рамках.
+        time.sleep(1.5)
 
     # Дедупликация — оставляем более полный вариант
     seen = {}
@@ -133,7 +167,7 @@ def locate_photos_on_page(img, model='gpt-4o'):
     встроенных изображений (см. extract_images_from_pdf в pdf_parser).
     """
     b64 = image_to_base64(img)
-    response = client.chat.completions.create(
+    response = _chat_with_retry(
         model=model,
         messages=[{
             'role': 'user',
@@ -159,7 +193,7 @@ def generate_description(name, category=None):
     prompt = (f"{ctx}Напиши краткое аппетитное описание блюда '{name}' "
               "в 1-2 предложения. Без клише типа 'нежнейший'. "
               "Только текст, без кавычек.")
-    resp = client.chat.completions.create(
+    resp = _chat_with_retry(
         model='gpt-4o',
         messages=[{'role': 'user', 'content': prompt}],
         max_tokens=200,
