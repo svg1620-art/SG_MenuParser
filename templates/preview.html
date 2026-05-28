@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Готово — SG_MenuParser</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <header>
+        <img src="https://tech.service.guru/style/brandbook/logo/h/white@2x.png" alt="ServiceGuru" class="logo">
+        <h1>SG_MenuParser — XLSX готов</h1>
+    </header>
+
+    <main>
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-label">Страниц обработано</div>
+                <div class="stat-value">{{ result.pages_count or 0 }}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Позиций извлечено</div>
+                <div class="stat-value">{{ result.items_count or 0 }}</div>
+            </div>
+            <div class="stat-card highlight">
+                <div class="stat-label">С фотографиями</div>
+                <div class="stat-value">{{ result.photos_count or 0 }}</div>
+            </div>
+        </div>
+
+        <a href="/download" class="btn-primary">Скачать XLSX</a>
+        <a href="/" class="btn-secondary">Новое меню</a>
+
+        <h2>Превью позиций (первые 50)</h2>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Название</th>
+                        <th>Категория</th>
+                        <th>Цена 1</th>
+                        <th>Порция 1</th>
+                        <th>Описание</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in items %}
+                    <tr>
+                        <td>{{ loop.index }}</td>
+                        <td>{{ item.name }}</td>
+                        <td>{{ item.category }}{% if item.subcategory %} / {{ item.subcategory }}{% endif %}</td>
+                        <td>{{ item.price1 if item.price1 else '' }}</td>
+                        <td>{{ item.portion1 if item.portion1 else '' }}</td>
+                        <td class="desc-cell">{{ (item.description or '')|truncate(80) }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </main>
+</body>
+</html>

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SG_MenuParser</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <header>
+        <img src="https://tech.service.guru/style/brandbook/logo/h/white@2x.png" alt="ServiceGuru" class="logo">
+        <h1>SG_MenuParser</h1>
+    </header>
+
+    <main>
+        <div class="intro">
+            <p>Загрузите PDF меню или его фотографии — на выходе получите XLSX-файл по шаблону ServiceGuru, готовый к импорту в раздел Меню.</p>
+        </div>
+
+        <form action="/upload" method="POST" enctype="multipart/form-data" class="upload-form">
+            <div class="field">
+                <label for="pdf_file">
+                    <span class="label-main">PDF меню</span>
+                    <span class="label-hint">Стандартный PDF с меню — со страницами, ценами, описаниями</span>
+                </label>
+                <input type="file" id="pdf_file" name="pdf_file" accept=".pdf">
+            </div>
+
+            <div class="field">
+                <label for="menu_images">
+                    <span class="label-main">или фотографии страниц меню</span>
+                    <span class="label-hint">JPG/PNG страницы меню — если PDF нет, только сфотографировали</span>
+                </label>
+                <input type="file" id="menu_images" name="menu_images" accept="image/*" multiple>
+            </div>
+
+            <div class="field divider">
+                <label for="photo_files">
+                    <span class="label-main">Фото блюд (опционально)</span>
+                    <span class="label-hint">Отдельные файлы или ZIP-архив. Имя файла должно совпадать с названием блюда — например, <code>cezar.jpg</code> для "Цезарь с курицей".</span>
+                </label>
+                <input type="file" id="photo_files" name="photo_files" accept="image/*" multiple>
+                <input type="file" id="photos_zip" name="photos_zip" accept=".zip" class="mt-8">
+            </div>
+
+            <div class="field">
+                <label for="start_id">
+                    <span class="label-main">Начальный ID</span>
+                    <span class="label-hint">С какого числа нумеровать позиции в XLSX</span>
+                </label>
+                <input type="number" id="start_id" name="start_id" value="1" min="1" class="input-text">
+            </div>
+
+            <div class="options">
+                <label class="checkbox">
+                    <input type="checkbox" name="use_embedded_photos" checked>
+                    <span>Использовать фото, встроенные в PDF (если есть)</span>
+                </label>
+                <label class="checkbox">
+                    <input type="checkbox" name="gen_desc">
+                    <span>Сгенерировать описания для блюд без описания (через GPT)</span>
+                </label>
+            </div>
+
+            <button type="submit" class="btn-primary">Создать XLSX</button>
+        </form>
+
+        <div class="note">
+            <strong>Как это работает:</strong>
+            <ol>
+                <li>PDF разбивается на страницы и отправляется в GPT-4o vision</li>
+                <li>GPT извлекает позиции меню: название, категория, цена, описание, ингредиенты</li>
+                <li>Если в PDF есть фотографии блюд — они извлекаются и привязываются к позициям</li>
+                <li>Если загружены отдельные фото — сопоставляются с блюдами по имени файла</li>
+                <li>На выходе — XLSX-файл по шаблону ServiceGuru с картинками в ячейках</li>
+            </ol>
+        </div>
+    </main>
+</body>
+</html>
