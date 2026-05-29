@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Обработка — SG_MenuParser</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <header>
+        <img src="https://tech.service.guru/style/brandbook/logo/h/white@2x.png" alt="ServiceGuru" class="logo">
+        <h1>SG_MenuParser</h1>
+    </header>
+
+    <main>
+        <div class="processing-card">
+            <div class="spinner"></div>
+
+            <h2 id="stage">Подготовка…</h2>
+
+            <div class="progress-track">
+                <div class="progress-fill" id="bar" style="width: 0%"></div>
+            </div>
+
+            <div class="progress-meta">
+                <span id="counter">—</span>
+                <span id="percent">0%</span>
+            </div>
+
+            <p class="processing-hint">
+                Меню обрабатывается через GPT-4o. Это занимает несколько минут —
+                каждая страница распознаётся отдельно. Не закрывай вкладку.
+            </p>
+        </div>
+    </main>
+
+    <script>
+        const jobId = "{{ job_id }}";
+        const bar = document.getElementById('bar');
+        const stage = document.getElementById('stage');
+        const counter = document.getElementById('counter');
+        const percent = document.getElementById('percent');
+
+        let finished = false;
+
+        async function poll() {
+            if (finished) return;
+            try {
+                const res = await fetch(`/progress/${jobId}`);
+                if (!res.ok) throw new Error('no job');
+                const data = await res.json();
+
+                // Стадия
+                stage.textContent = data.stage || 'Обработка…';
+
+                // Прогресс по страницам
+                const total = data.total || 0;
+                const current = data.current || 0;
+                if (total > 0) {
+                    const pct = Math.min(100, Math.round((current / total) * 100));
+                    bar.style.width = pct + '%';
+                    percent.textContent = pct + '%';
+                    counter.textContent = `Страница ${current} из ${total}`;
+                } else {
+                    counter.textContent = 'Готовлю файлы…';
+                }
+
+                if (data.status === 'done') {
+                    finished = true;
+                    bar.style.width = '100%';
+                    percent.textContent = '100%';
+                    stage.textContent = 'Готово! Открываю результат…';
+                    setTimeout(() => { window.location.href = '/preview'; }, 800);
+                    return;
+                }
+
+                if (data.status === 'error') {
+                    finished = true;
+                    stage.textContent = 'Ошибка обработки';
+                    stage.classList.add('error-text');
+                    counter.textContent = data.error || 'Неизвестная ошибка';
+                    document.querySelector('.spinner').style.display = 'none';
+                    const back = document.createElement('a');
+                    back.href = '/';
+                    back.className = 'btn-secondary';
+                    back.textContent = 'Вернуться';
+                    back.style.marginTop = '20px';
+                    document.querySelector('.processing-card').appendChild(back);
+                    return;
+                }
+            } catch (e) {
+                // job ещё не создан или сеть моргнула — продолжаем опрашивать
+            }
+            setTimeout(poll, 2000);
+        }
+
+        poll();
+    </script>
+</body>
+</html>

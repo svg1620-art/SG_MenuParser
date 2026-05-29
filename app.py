@@ -25,6 +25,8 @@ from services.vision_extractor import (extract_menu_from_images,
 from services.matcher import (match_photos_by_filename,
                                 match_pdf_embedded_images_to_items)
 from services.xlsx_builder import build_xlsx
+from services.job_manager import (create_job, update_job, get_job,
+                                    run_in_background, cleanup_old_jobs)
 
 app = Flask(__name__)
 app.secret_key = os.getenv('SECRET_KEY', 'dev-key-change-in-prod')
@@ -124,17 +126,18 @@ def upload():
     return redirect(url_for('process_job'))
 
 
-@app.route('/process')
-def process_job():
-    """Парсинг → матчинг → XLSX."""
-    job_dir = get_job_dir()
-    options = session.get('options', {})
-
+def _do_processing(job_id, job_dir_str, options):
+    """
+    Вся тяжёлая работа — выполняется в фоновом потоке.
+    Обновляет прогресс через update_job.
+    """
+    job_dir = Path(job_dir_str)
     pdf_path = job_dir / 'menu.pdf'
     menu_img_dir = job_dir / 'menu_images'
     dish_photo_dir = job_dir / 'dish_photos'
 
-    # 1. Готовим изображения страниц для vision-парсера
+    # 1. Готовим изображения страниц
+    update_job(job_id, stage='Читаю PDF')
     page_images = []
     if pdf_path.exists():
         page_images = pdf_to_images(pdf_path, dpi=180)
@@ -144,18 +147,24 @@ def process_job():
                 page_images.append(load_image(img_path))
 
     if not page_images:
-        return redirect(url_for('index'))
+        raise RuntimeError('Не удалось получить страницы из загруженных файлов')
 
-    # 2. Извлечение структуры через vision
-    items = extract_menu_from_images(page_images)
-    # Дамп для отладки
+    update_job(job_id, total=len(page_images), stage='Распознаю меню')
+
+    # 2. Извлечение структуры через vision с колбэком прогресса
+    def progress_cb(current, total):
+        update_job(job_id, current=current + 1, total=total,
+                   stage=f'Распознаю страницу {current + 1} из {total}')
+
+    items = extract_menu_from_images(page_images, progress_callback=progress_cb)
+
     with open(job_dir / 'extracted.json', 'w', encoding='utf-8') as f:
         json.dump(items, f, ensure_ascii=False, indent=2, default=str)
 
-    # 3. Сбор фото — два источника
-    photos_by_index = {}
+    update_job(job_id, items_count=len(items), stage='Подбираю фотографии')
 
-    # 3a. Загруженные пользователем — матчим по имени файла
+    # 3. Сбор фото
+    photos_by_index = {}
     if dish_photo_dir.exists():
         photo_files = [p for p in dish_photo_dir.glob('*')
                        if p.suffix.lower() in IMAGE_EXTS]
@@ -165,7 +174,6 @@ def process_job():
             for idx, fname in matches.items():
                 photos_by_index[idx] = load_image(dish_photo_dir / fname)
 
-    # 3b. Встроенные в PDF (опционально)
     if options.get('use_pdf_embedded_photos') and pdf_path.exists():
         pdf_imgs = extract_images_from_pdf(pdf_path)
         embedded_matches = match_pdf_embedded_images_to_items(pdf_imgs, items)
@@ -173,8 +181,11 @@ def process_job():
             if idx not in photos_by_index:
                 photos_by_index[idx] = pil_img
 
-    # 4. Генерация описаний для пустых (опция)
+    update_job(job_id, photos_count=len(photos_by_index))
+
+    # 4. Генерация описаний (опция)
     if options.get('generate_descriptions'):
+        update_job(job_id, stage='Генерирую описания')
         for item in items:
             if not item.get('description') and item.get('name'):
                 try:
@@ -182,9 +193,10 @@ def process_job():
                         item['name'], category=item.get('category')
                     )
                 except Exception as e:
-                    print(f'Не сгенерировал описание для {item["name"]}: {e}')
+                    print(f'Описание для {item["name"]}: {e}')
 
     # 5. Сборка XLSX
+    update_job(job_id, stage='Собираю XLSX')
     output_path = job_dir / 'menu_output.xlsx'
     build_xlsx(
         items=items,
@@ -194,12 +206,38 @@ def process_job():
         start_id=options.get('start_id', 1),
     )
 
-    session['result'] = {
-        'items_count': len(items),
-        'photos_count': len(photos_by_index),
-        'pages_count': len(page_images),
-    }
-    return redirect(url_for('preview'))
+    update_job(job_id, items_count=len(items),
+               photos_count=len(photos_by_index),
+               pages_count=len(page_images))
+
+
+@app.route('/process')
+def process_job():
+    """Запускает обработку в фоне и показывает страницу прогресса."""
+    job_dir = get_job_dir()
+    options = session.get('options', {})
+    job_id = session['job_id']
+
+    # Если результат уже готов (повторный заход) — сразу на превью
+    out = job_dir / 'menu_output.xlsx'
+    if out.exists():
+        return redirect(url_for('preview'))
+
+    cleanup_old_jobs()
+    create_job(job_id)
+    update_job(job_id, pages_count=0)
+    run_in_background(job_id, _do_processing, str(job_dir), options)
+
+    return render_template('processing.html', job_id=job_id)
+
+
+@app.route('/progress/<job_id>')
+def progress(job_id):
+    """JSON со статусом задачи — фронт опрашивает каждые 2 сек."""
+    job = get_job(job_id)
+    if not job:
+        return jsonify({'status': 'unknown'}), 404
+    return jsonify(job)
 
 
 @app.route('/preview')
@@ -209,18 +247,24 @@ def preview():
     if not out.exists():
         return redirect(url_for('index'))
 
-    # Читаем что собрали для предпросмотра
     try:
         with open(job_dir / 'extracted.json', encoding='utf-8') as f:
             items = json.load(f)
     except Exception:
         items = []
 
+    job = get_job(session.get('job_id', '')) or {}
+    result = {
+        'items_count': job.get('items_count', len(items)),
+        'photos_count': job.get('photos_count', 0),
+        'pages_count': job.get('pages_count', 0),
+    }
+
     return render_template(
         'preview.html',
         items=items[:50],
         total=len(items),
-        result=session.get('result', {}),
+        result=result,
     )
 
 
